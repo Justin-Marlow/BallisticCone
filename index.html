@@ -137,8 +137,8 @@ if ("serviceWorker" in navigator) {
 
 
 
-// Centered on Humboldt / Gibson County, TN by default
-let standLatLng = [35.8195, -88.9159];
+// Centered Obion WMA TN by default
+let standLatLng = [36.2118527777777778, -88.95765555556];
 try { const v = JSON.parse(localStorage.getItem("stand_pos")); if (Array.isArray(v) && v.length === 2 && v.every(Number.isFinite) && Math.abs(v[0]) <= 85 && Math.abs(v[1]) <= 180) standLatLng = v; } catch {}
 let azimuth = 0, compassOn = false;
 
