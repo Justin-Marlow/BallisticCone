@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Field Hazard Map</title>
+<link rel="manifest" href="./manifest.json">
+<link rel="apple-touch-icon" href="./icon-192.png">
+<meta name="theme-color" content="#1c211c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="stylesheet" crossorigin="anonymous" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<style>
+  :root { --bg: #121512; --panel: #1c211c; --border: #2e382e; --text: #e8ede8; --muted: #9aa69a; }
+  * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  body { background: var(--bg); color: var(--text); display: flex; flex-direction: column; height: 100vh; height: 100dvh; overflow: hidden; }
+  header { background: var(--panel); border-bottom: 1px solid var(--border); padding: 8px 12px; display: flex; justify-content: space-between; align-items: center; }
+  header h1 { font-size: 15px; font-weight: 700; }
+  .badge { font-size: 11px; padding: 3px 7px; border-radius: 4px; background: #263326; color: #81c784; border: 1px solid #385238; }
+  #map { min-height: 0; flex: 1; width: 100%; background: #121512; z-index: 1; }
+  #hud {
+    position: absolute; top: 52px; left: 10px; z-index: 1000; pointer-events: none;
+    background: rgba(18, 21, 18, 0.88); border: 1px solid var(--border);
+    padding: 7px 10px; border-radius: 6px; font-size: 11px; line-height: 1.45;
+  }
+  #controls {
+    background: var(--panel); border-top: 1px solid var(--border); padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+    display: grid; grid-template-columns: 1fr 1fr; gap: 6px; z-index: 1000;
+  }
+  .ctrl-full { grid-column: span 2; }
+  label { font-size: 10px; color: var(--muted); font-weight: 700; text-transform: uppercase; display: block; margin-bottom: 2px; }
+  select, input[type="range"], button {
+    background: #252c25; color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 7px; font-size: 12px; width: 100%;
+  }
+  button { font-weight: 600; cursor: pointer; }
+  button.active { background: #2e5a31; border-color: #4caf50; color: #fff; }
+  .btn-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
+  .val-inline { float: right; color: #fff; }
+  #modal {
+    display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.82); z-index: 2000;
+    padding: 16px; align-items: center; justify-content: center;
+  }
+  #modal-box {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+    width: 100%; max-width: 500px; padding: 14px; display: flex; flex-direction: column; gap: 10px;
+  }
+  textarea { width: 100%; height: 150px; background: #101310; color: #a5d6a7; border: 1px solid var(--border); border-radius: 6px; padding: 8px; font-family: monospace; font-size: 11px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Field Hazard Map</h1>
+  <span class="badge" id="statusBadge">Tap Map to Place Stand</span>
+</header>
+<div id="map"></div>
+<div id="hud">
+  <div>Hazards may exist in every direction.<br>Map is not shooting clearance.</div>
+  <div><strong>Bearing:</strong> <span id="hudAz">0° (N)</span></div>
+</div>
+<div id="controls">
+  <div class="ctrl-full">
+    <label>Ammunition reference (unverified load notes)</label>
+    <select id="caliberSelect"><option>6.5 Creedmoor — 140 gr / 2700 fps</option><option>.308 Win — 150 gr / 2800 fps</option><option>.243 Win — 100 gr / 2960 fps</option><option>.308 Win low recoil — 125 gr / 2550 fps</option><option>.300 BLK supersonic — 110 gr / 2350 fps</option><option>.30-30 Win — 150 gr / 2390 fps</option><option>.300 BLK subsonic — 220 gr / 1020 fps</option></select>
+  </div>
+  <div>
+    <label>Map Bearing <span class="val-inline" id="azLabel">0° (N)</span></label>
+    <input type="range" id="azSlider" min="0" max="359" value="0">
+  </div>
+  <div>
+    <label>Map tools</label><button id="btnMeasure">Measure two points</button>
+  </div>
+  <div class="ctrl-full btn-grid">
+    <button id="btnGPS">My GPS</button>
+    <button id="btnCompass">Compass</button>
+    <button id="btnCache">Cache Map</button>
+    <button id="btnGeo">GeoJSON</button>
+  </div>
+  <div class="ctrl-full btn-grid"><button id="btnHazard">Mark hazard</button><button id="btnTerrain">Terrain</button><button id="btnSaved">Saved profile</button><button id="btnClear">Clear tool</button></div>
+</div>
+<dialog id="profileDialog" style="margin:auto;width:min(94%,520px);max-height:85vh;overflow:auto;background:#1c211c;color:#e8ede8;padding:16px;border:1px solid #596559;border-radius:8px"><h2>Terrain profile</h2><p id="profileInfo"></p><canvas id="profileCanvas" width="600" height="260" style="width:100%;height:auto"></canvas><p>Sampled ground elevations only. Not a visibility, backstop, or projectile analysis. Small terrain features may be missed.</p><button id="closeProfile">Close</button></dialog>
+<div id="modal">
+  <div id="modal-box">
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <strong>Civil 3D GeoJSON (WGS84 / LL84)</strong>
+      <button style="width:auto;padding:4px 10px;" onclick="closeModal()">X</button>
+    </div>
+    <textarea id="geojsonInput" placeholder='{"type":"FeatureCollection","features":[]}'></textarea>
+    <div style="display:flex;gap:8px;">
+      <button class="active" onclick="saveGeoJSON()">Save Overlay</button>
+      <button onclick="clearGeoJSON()">Clear</button>
+    </div>
+  </div>
+</div>
+<script crossorigin="anonymous" src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("./sw.js").catch(e => { document.getElementById("statusBadge").textContent = "Offline setup failed"; console.error(e); });
+}
+
+
+
+// Centered on Humboldt / Gibson County, TN by default
+let standLatLng = [35.8195, -88.9159];
+try { const v = JSON.parse(localStorage.getItem("stand_pos")); if (Array.isArray(v) && v.length === 2 && v.every(Number.isFinite) && Math.abs(v[0]) <= 85 && Math.abs(v[1]) <= 180) standLatLng = v; } catch {}
+let azimuth = 0, compassOn = false;
+
+if (!window.L) { document.getElementById("statusBadge").textContent = "Leaflet failed to load"; throw new Error("Leaflet unavailable"); }
+const map = L.map("map", { zoomControl: false }).setView(standLatLng, 15);
+
+const satLayer = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", {
+  maxZoom: 19, attribution: "Tiles © Esri — Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community"
+}).addTo(map);
+
+const topoLayer = L.tileLayer("https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png", {
+  maxZoom: 17, attribution: "Map data © OpenStreetMap contributors, SRTM | Map style © OpenTopoMap (CC BY-SA)"
+});
+
+const localLayer = L.tileLayer("./tiles/{z}/{x}/{y}.png", {minZoom:13,maxZoom:17, attribution:"Local imagery — verify source and date"});
+L.control.layers({ "Satellite": satLayer, "Topo Contours": topoLayer, "Offline local tiles": localLayer }, null, { position: "topright" }).addTo(map);
+
+
+let geoLayer = null;
+
+const standMarker = L.marker(standLatLng, { draggable: true, icon: L.divIcon({className:"stand-icon",html:"<span style='display:block;background:#fff;border:3px solid #175b83;border-radius:50%;width:20px;height:20px'></span>",iconSize:[20,20],iconAnchor:[10,10]}) }).addTo(map);
+standMarker.on("drag", e => {
+  standLatLng = [e.target.getLatLng().lat, e.target.getLatLng().lng];
+  localStorage.setItem("stand_pos", JSON.stringify(standLatLng));
+  updateReadouts();
+});
+
+map.on("baselayerchange", e => { try { localStorage.setItem("field_layer", e.layer === localLayer ? "local" : e.layer === topoLayer ? "topo" : "sat"); } catch {} });
+try { const saved = localStorage.getItem("field_layer"); if(saved === "local" || saved === "topo") { map.removeLayer(satLayer); (saved === "local" ? localLayer : topoLayer).addTo(map); } } catch {}
+map.on("click", e => {
+  if (toolMode) { handleToolTap(e.latlng); return; }
+  standLatLng = [e.latlng.lat, e.latlng.lng];
+  standMarker.setLatLng(standLatLng);
+  localStorage.setItem("stand_pos", JSON.stringify(standLatLng));
+  document.getElementById("statusBadge").textContent = standLatLng[0].toFixed(5) + ", " + standLatLng[1].toFixed(5);
+  updateReadouts();
+});
+
+document.getElementById("azSlider").addEventListener("input", e => {
+  if (compassOn) toggleCompass(false);
+  azimuth = +e.target.value; updateReadouts();
+});
+
+
+function cardinal(deg) { return ["N","NE","E","SE","S","SW","W","NW"][Math.round(deg / 45) % 8]; }
+
+function updateReadouts() {
+  document.getElementById("hudAz").textContent = azimuth + "° (" + cardinal(azimuth) + ")";
+  document.getElementById("azLabel").textContent = azimuth + "° (" + cardinal(azimuth) + ")";
+
+}
+
+// GPS Lock
+document.getElementById("btnGPS").addEventListener("click", () => {
+  if (!navigator.geolocation) return;
+  document.getElementById("statusBadge").textContent = "Acquiring GPS...";
+  navigator.geolocation.getCurrentPosition(pos => {
+    standLatLng = [pos.coords.latitude, pos.coords.longitude];
+    standMarker.setLatLng(standLatLng);
+    map.setView(standLatLng, 16);
+    localStorage.setItem("stand_pos", JSON.stringify(standLatLng));
+    document.getElementById("statusBadge").textContent = "GPS ±" + Math.round(pos.coords.accuracy) + " m";
+    updateReadouts();
+  }, () => { document.getElementById("statusBadge").textContent = "GPS Unavailable"; }, { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
+});
+
+// Live Compass (Android & iOS/iPadOS)
+const btnCompass = document.getElementById("btnCompass");
+btnCompass.addEventListener("click", () => toggleCompass(!compassOn));
+async function toggleCompass(enable) {
+  if (!enable) {
+    compassOn = false; btnCompass.classList.remove("active"); btnCompass.textContent = "Compass";
+    window.removeEventListener("deviceorientationabsolute", onOri, true);
+    window.removeEventListener("deviceorientation", onOri, true); return;
+  }
+  if (typeof DeviceOrientationEvent === "undefined") { alert("Compass unavailable"); return; }
+  if (typeof DeviceOrientationEvent.requestPermission === "function") {
+    try { if ((await DeviceOrientationEvent.requestPermission()) !== "granted") { alert("Compass permission denied"); return; } } catch (e) { return; }
+  }
+  compassOn = true; btnCompass.classList.add("active"); btnCompass.textContent = "Compass ON";
+  window.addEventListener("deviceorientationabsolute", onOri, true);
+  window.addEventListener("deviceorientation", onOri, true);
+}
+function onOri(e) {
+  if (!compassOn) return;
+  let h = e.webkitCompassHeading !== undefined ? e.webkitCompassHeading : (e.absolute && Number.isFinite(e.alpha) ? (360 - e.alpha) % 360 : null);
+  if (Number.isFinite(h) && h >= 0) { azimuth = Math.round(h) % 360; document.getElementById("azSlider").value = azimuth; updateReadouts(); }
+}
+
+// Pre-cache only authorized, same-origin local XYZ tiles.
+document.getElementById("btnCache").addEventListener("click", async () => {
+  const btn = document.getElementById("btnCache");
+  if (!map.hasLayer(localLayer)) { alert("Select Offline local tiles first. Public basemaps are online only."); return; }
+  if (!navigator.serviceWorker?.controller || !window.caches) { alert("Offline setup not ready. Reload online first."); return; }
+  const bounds = map.getBounds(), urls = new Set();
+  for (let z=13; z<=17; z++) {
+    const a=map.project(bounds.getNorthWest(),z).divideBy(256).floor();
+    const b=map.project(bounds.getSouthEast(),z).divideBy(256).floor();
+    for(let x=a.x;x<=b.x;x++) for(let y=a.y;y<=b.y;y++) {
+      if(y<0 || y>=2**z) continue;
+      urls.add(new URL(`./tiles/${z}/${((x%2**z)+2**z)%2**z}/${y}.png`,location.href).href);
+      if(urls.size>450) { alert("Zoom in before caching (450 tile limit)."); return; }
+    }
+  }
+  btn.disabled=true;
+  let ok=0, failed=0;
+  try {
+    const cache=await caches.open("field-map-local-tiles-v2");
+    for(const url of urls) {
+      try {
+        if(!await cache.match(url)) {
+          const r=await fetch(url,{cache:"no-store"});
+          if(!r.ok || !r.headers.get("content-type")?.startsWith("image/")) throw Error("Invalid tile");
+          await cache.put(url,r);
+        }
+        ok++;
+      } catch { failed++; }
+      btn.textContent=`${ok+failed}/${urls.size}`;
+    }
+    alert(`Stored ${ok}/${urls.size} tiles; ${failed} failed. Test offline before leaving.`);
+  } catch(e) { alert("Cache failed: "+e.message); }
+  finally { btn.disabled=false; btn.textContent="Cache Map"; }
+});
+
+// Civil 3D GeoJSON Overlay
+function loadSavedGeoJSON() {
+  const raw = localStorage.getItem("hunt_geojson");
+  if (!raw) return;
+  try {
+    if (geoLayer) map.removeLayer(geoLayer);
+    geoLayer = L.geoJSON(JSON.parse(raw), { style: { color: "#00e5ff", weight: 2, fillOpacity: 0.08 } }).addTo(map);
+  } catch (e) {}
+}
+document.getElementById("btnGeo").addEventListener("click", () => {
+  document.getElementById("geojsonInput").value = localStorage.getItem("hunt_geojson") || "";
+  document.getElementById("modal").style.display = "flex";
+});
+function closeModal() { document.getElementById("modal").style.display = "none"; }
+function saveGeoJSON() {
+  try {
+    const parsed = JSON.parse(document.getElementById("geojsonInput").value);
+    if (!parsed || !["FeatureCollection","Feature","Point","MultiPoint","LineString","MultiLineString","Polygon","MultiPolygon","GeometryCollection"].includes(parsed.type)) throw Error("Invalid type");
+    L.geoJSON(parsed);
+    localStorage.setItem("hunt_geojson", document.getElementById("geojsonInput").value);
+    loadSavedGeoJSON(); closeModal();
+  } catch (e) { alert("Invalid GeoJSON."); }
+}
+function clearGeoJSON() {
+  localStorage.removeItem("hunt_geojson");
+  if (geoLayer) map.removeLayer(geoLayer);
+  document.getElementById("geojsonInput").value = ""; closeModal();
+}
+
+
+// Independent geographic tools: two arbitrary map points, no ammunition coupling.
+const $=id=>document.getElementById(id);
+const status=s=>{$('statusBadge').textContent=s;};
+let toolMode='', points=[], busy=false;
+const toolLayer=L.layerGroup().addTo(map), hazardLayer=L.layerGroup().addTo(map);
+function readLocal(key,fallback){try{return JSON.parse(localStorage.getItem(key))??fallback;}catch{return fallback;}}
+let hazards=readLocal('field_hazards_v3',[]); if(!Array.isArray(hazards)) hazards=[];
+function drawHazards(){hazardLayer.clearLayers(); hazards.forEach((h,i)=>{if(!Array.isArray(h.pos)||!h.pos.every(Number.isFinite))return; const el=document.createElement('div'); const label=document.createElement('p');label.textContent=h.name;el.append(label);const b=document.createElement('button');b.textContent='Delete marker';b.onclick=()=>{if(!confirm('Delete this hazard?'))return;hazards.splice(i,1);saveHazards();};el.append(b);L.circleMarker(h.pos,{radius:8,color:'#ffb74d',fillOpacity:.8}).bindPopup(el).addTo(hazardLayer);});}
+function saveHazards(){try{localStorage.setItem('field_hazards_v3',JSON.stringify(hazards));}catch{alert('Storage unavailable; changes may not persist.');}drawHazards();}
+drawHazards();
+const ammo=$('caliberSelect');const old=readLocal('field_ammo_v3',0);if(Number.isInteger(old)&&old>=0&&old<ammo.options.length)ammo.selectedIndex=old;ammo.onchange=()=>{try{localStorage.setItem('field_ammo_v3',JSON.stringify(ammo.selectedIndex));}catch{}};
+function startTool(mode){if(busy)return;toolMode=mode;points=[];toolLayer.clearLayers();status(mode==='hazard'?'Tap hazard location':'Tap first map point');}
+$('btnMeasure').onclick=()=>startTool('measure');$('btnTerrain').onclick=()=>startTool('terrain');$('btnHazard').onclick=()=>startTool('hazard');$('btnClear').onclick=()=>{if(!busy){toolMode='';points=[];toolLayer.clearLayers();status('Map ready');}};
+async function handleToolTap(p){if(busy)return;if(toolMode==='hazard'){const name=prompt('Hazard label (road, structure, water, etc.)');if(name&&name.trim()){hazards.push({pos:[p.lat,p.lng],name:name.trim().slice(0,120)});saveHazards();}toolMode='';status('Map ready');return;}
+points.push(p);L.circleMarker(p,{radius:5,color:'#fff'}).addTo(toolLayer);if(points.length===1){status('Tap second map point');return;}
+const [a,b]=points;const mode=toolMode;toolMode='';L.polyline([a,b],{color:'#eee',dashArray:'5 5',interactive:false}).addTo(toolLayer);const meters=map.distance(a,b);status(`${Math.round(meters/0.9144)} yd measured`);if(mode==='terrain')await fetchProfile(a,b,meters);}
+async function fetchProfile(a,b,meters){if(meters<1){alert('Choose distinct points.');return;}busy=true;const samples=[];const count=21;try{for(let i=0;i<count;i++){const t=i/(count-1),lat=a.lat+(b.lat-a.lat)*t,lng=a.lng+(b.lng-a.lng)*t;const u=new URL('https://epqs.nationalmap.gov/v1/json');u.search=new URLSearchParams({x:String(lng),y:String(lat),wkid:'4326',units:'Feet',includeDate:'false'});const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),12000);try{const r=await fetch(u,{signal:controller.signal});if(!r.ok)throw Error('USGS HTTP '+r.status);const j=await r.json();const v=Number(j.value);if(j.value==null||!Number.isFinite(v)||v<=-9999)throw Error('No elevation data');samples.push({distance:meters*t/0.9144,elevation:v});}finally{clearTimeout(timer);}status(`Terrain ${i+1}/${count}`);}
+const data={samples,a:[a.lat,a.lng],b:[b.lat,b.lng],date:new Date().toISOString()};try{localStorage.setItem('field_profile_v3',JSON.stringify(data));}catch{alert('Profile could not be saved offline.');}showProfile(data);status('Terrain profile ready');}catch(e){status('Terrain unavailable');alert('Could not retrieve complete USGS profile. Requires internet and API availability. '+e.message);}finally{busy=false;}}
+function showProfile(data){if(!data?.samples?.length)return;const s=data.samples, c=$('profileCanvas'),ctx=c.getContext('2d'),lo=Math.min(...s.map(p=>p.elevation)),hi=Math.max(...s.map(p=>p.elevation)),span=Math.max(hi-lo,1),dist=s.at(-1).distance;ctx.clearRect(0,0,c.width,c.height);ctx.fillStyle='#e8ede8';ctx.font='13px sans-serif';ctx.fillText(`${lo.toFixed(1)}–${hi.toFixed(1)} ft`,12,18);ctx.fillText(`${dist.toFixed(0)} yd`,490,250);ctx.strokeStyle='#91ba9b';ctx.lineWidth=3;ctx.beginPath();s.forEach((p,i)=>{const x=45+510*p.distance/dist,y=225-185*(p.elevation-lo)/span;i?ctx.lineTo(x,y):ctx.moveTo(x,y);});ctx.stroke();$('profileInfo').textContent=`USGS 3DEP • ${s.length} samples • ${new Date(data.date).toLocaleString()} • start ${s[0].elevation.toFixed(1)} ft; end ${s.at(-1).elevation.toFixed(1)} ft; elevation change ${(s.at(-1).elevation-s[0].elevation).toFixed(1)} ft.`;$('profileDialog').showModal();}
+$('closeProfile').onclick=()=>$('profileDialog').close();$('btnSaved').onclick=()=>{const d=readLocal('field_profile_v3',null);if(d)showProfile(d);else alert('No saved terrain profile. Retrieve one online first.');};
+
+loadSavedGeoJSON();
+updateReadouts();
+</script>
+</body>
+</html>
