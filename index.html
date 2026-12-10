@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<title>Field Hazard Map</title>
+<title>Field Tools: BCM</title>
 <link rel="manifest" href="./manifest.json">
 <link rel="apple-touch-icon" href="./icon-192.png">
 <meta name="theme-color" content="#1c211c">
@@ -50,13 +50,16 @@
 </head>
 <body>
 <header>
-  <h1>Field Hazard Map</h1>
+  <h1>Ballistic Cone Map (Deer Hunting)</h1>
   <span class="badge" id="statusBadge">Tap Map to Place Stand</span>
 </header>
 <div id="map"></div>
 <div id="hud">
-  <div>Hazards may exist in every direction.<br>Map is not shooting clearance.</div>
+  <div style="color:#9aa69a;margin-bottom:3px;">Hazards may exist in every direction.<br>Map is not shooting clearance.</div>
   <div><strong>Bearing:</strong> <span id="hudAz">0° (N)</span></div>
+  <div style="color:#2ecc71;"><strong>Effective Kill Zone (800 ft-lb):</strong> <span id="hudG">450 yds</span></div>
+  <div style="color:#ff7675;"><strong>Direct-Ground Impact (Level):</strong> <span id="hudR">500 yds</span></div>
+  <div style="color:#fdcb6e;"><strong>Ricochet (1-Skip):</strong> <span id="hudA">950 yds</span></div>
 </div>
 <div id="controls">
   <div class="ctrl-full">
@@ -68,7 +71,8 @@
     <input type="range" id="azSlider" min="0" max="359" value="0">
   </div>
   <div>
-    <label>Map tools</label><button id="btnMeasure">Measure two points</button>
+    <label>Stand Height <span class="val-inline" id="htLabel">5 ft (Ground)</span></label>
+    <input type="range" id="htSlider" min="5" max="25" step="1" value="5">
   </div>
   <div class="ctrl-full btn-grid">
     <button id="btnGPS">My GPS</button>
@@ -76,7 +80,15 @@
     <button id="btnCache">Cache Map</button>
     <button id="btnGeo">GeoJSON</button>
   </div>
-  <div class="ctrl-full btn-grid"><button id="btnHazard">Mark hazard</button><button id="btnTerrain">Terrain</button><button id="btnSaved">Saved profile</button><button id="btnClear">Clear tool</button></div>
+  <div class="ctrl-full btn-grid">
+    <button id="btnMeasure">Measure 2 pts</button>
+    <button id="btnHazard">Mark hazard</button>
+    <button id="btnTerrain">Terrain</button>
+    <button id="btnSaved">Saved profile</button>
+  </div>
+  <div class="ctrl-full">
+    <button id="btnClear">Clear active tool</button>
+  </div>
 </div>
 <dialog id="profileDialog" style="margin:auto;width:min(94%,520px);max-height:85vh;overflow:auto;background:#1c211c;color:#e8ede8;padding:16px;border:1px solid #596559;border-radius:8px"><h2>Terrain profile</h2><p id="profileInfo"></p><canvas id="profileCanvas" width="600" height="260" style="width:100%;height:auto"></canvas><p>Sampled ground elevations only. Not a visibility, backstop, or projectile analysis. Small terrain features may be missed.</p><button id="closeProfile">Close</button></dialog>
 <div id="modal">
@@ -93,6 +105,31 @@
   </div>
 </div>
 <script crossorigin="anonymous" src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const SECTOR_STYLES = [
+    {
+        name: "S1",
+        color: "#2ecc71",
+        fillOpacity: 0.25,
+        opacity: 0.85,
+        weight: 2
+    },
+    {
+        name: "S2",
+        color: "#e74c3c",
+        fillOpacity: 0.20,
+        opacity: 0.85,
+        weight: 2
+    },
+    {
+        name: "S3",
+        color: "#f39c12",
+        fillOpacity: 0.15,
+        opacity: 0.85,
+        weight: 2
+    }
+];
+</script>
 <script>
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("./sw.js").catch(e => { document.getElementById("statusBadge").textContent = "Offline setup failed"; console.error(e); });
@@ -146,12 +183,86 @@ document.getElementById("azSlider").addEventListener("input", e => {
 });
 
 
+const CALIBER_DATA = [
+  { green: 450, red: 500, amber: 950 },  // 6.5 Creedmoor
+  { green: 425, red: 517, amber: 985 },  // .308 Win Full
+  { green: 375, red: 546, amber: 1040 }, // .243 Win
+  { green: 325, red: 471, amber: 825 },  // .308 Win Low Recoil
+  { green: 250, red: 434, amber: 760 },  // .300 BLK Supersonic
+  { green: 225, red: 440, amber: 770 },  // .30-30 Win
+  { green: 100, red: 189, amber: 360 }   // .300 BLK Subsonic
+];
+
+let standHeight = 5;
+const coneGroup = L.layerGroup().addTo(map);
+
+document.getElementById("htSlider").addEventListener("input", e => {
+  standHeight = +e.target.value;
+  updateReadouts();
+});
+
 function cardinal(deg) { return ["N","NE","E","SE","S","SW","W","NW"][Math.round(deg / 45) % 8]; }
 
+function destPoint(lat, lon, yards, bearingDeg) {
+  const R = 6378137;
+  const distM = yards * 0.9144;
+  const brng = bearingDeg * Math.PI / 180;
+  const lat1 = lat * Math.PI / 180, lon1 = lon * Math.PI / 180;
+  const lat2 = Math.asin(Math.sin(lat1) * Math.cos(distM / R) + Math.cos(lat1) * Math.sin(distM / R) * Math.cos(brng));
+  const lon2 = lon1 + Math.atan2(Math.sin(brng) * Math.sin(distM / R) * Math.cos(lat1), Math.cos(distM / R) - Math.sin(lat1) * Math.sin(lat2));
+  return [lat2 * 180 / Math.PI, lon2 * 180 / Math.PI];
+}
+
+function buildWedge(lat, lon, yards, centerAz, halfAngle) {
+  const pts = [[lat, lon]];
+  const steps = 28;
+  for (let i = 0; i <= steps; i++) {
+    const a = (centerAz - halfAngle) + (2 * halfAngle * i / steps);
+    pts.push(destPoint(lat, lon, yards, a));
+  }
+  pts.push([lat, lon]);
+  return pts;
+}
+
 function updateReadouts() {
+  const idx = document.getElementById("caliberSelect").selectedIndex || 0;
+  const c = CALIBER_DATA[idx] || CALIBER_DATA[0];
+  const dropFactor = standHeight <= 5 ? 1.0 : Math.max(0.45, 1.0 - (standHeight - 5) * 0.022);
+  const gYds = c.green;
+  const rYds = Math.round(c.red * dropFactor);
+  const aYds = Math.round(c.amber * dropFactor);
+
   document.getElementById("hudAz").textContent = azimuth + "° (" + cardinal(azimuth) + ")";
   document.getElementById("azLabel").textContent = azimuth + "° (" + cardinal(azimuth) + ")";
+  document.getElementById("htLabel").textContent = standHeight === 5 ? "5 ft (Ground)" : standHeight + " ft";
+  document.getElementById("hudG").textContent = gYds + " yds";
+  document.getElementById("hudR").textContent = rYds + " yds";
+  document.getElementById("hudA").textContent = aYds + " yds";
 
+  coneGroup.clearLayers();
+  const [lat, lon] = standLatLng;
+
+  // 100-yard interval reference rings up to 1,000 yds (non-interactive so map taps still work)
+  for (let y = 100; y <= 1000; y += 100) {
+    L.circle([lat, lon], {
+      radius: y * 0.9144,
+      color: "#ffffff",
+      weight: y % 500 === 0 ? 1.1 : 0.6,
+      opacity: y % 500 === 0 ? 0.35 : 0.18,
+      fill: false,
+      interactive: false
+    }).addTo(coneGroup);
+  }
+
+  // S3: Amber 1-Skip Ricochet Fan (±22.5°)
+  L.polygon(buildWedge(lat, lon, aYds, azimuth, 22.5), { ...SECTOR_STYLES[2], fillColor: SECTOR_STYLES[2].color, interactive: false }).addTo(coneGroup);
+  // S2: Red 0° Level Ground Impact (±10°)
+  L.polygon(buildWedge(lat, lon, rYds, azimuth, 10), { ...SECTOR_STYLES[1], fillColor: SECTOR_STYLES[1].color, interactive: false }).addTo(coneGroup);
+  // S1: Green Effective Kill Zone (±10°)
+  L.polygon(buildWedge(lat, lon, gYds, azimuth, 10), { ...SECTOR_STYLES[0], fillColor: SECTOR_STYLES[0].color, interactive: false }).addTo(coneGroup);
+
+  // Aiming Centerline
+  L.polyline([[lat, lon], destPoint(lat, lon, aYds, azimuth)], { color: "#ffffff", weight: 1.5, dashArray: "5,5", interactive: false }).addTo(coneGroup);
 }
 
 // GPS Lock
@@ -266,7 +377,7 @@ let hazards=readLocal('field_hazards_v3',[]); if(!Array.isArray(hazards)) hazard
 function drawHazards(){hazardLayer.clearLayers(); hazards.forEach((h,i)=>{if(!Array.isArray(h.pos)||!h.pos.every(Number.isFinite))return; const el=document.createElement('div'); const label=document.createElement('p');label.textContent=h.name;el.append(label);const b=document.createElement('button');b.textContent='Delete marker';b.onclick=()=>{if(!confirm('Delete this hazard?'))return;hazards.splice(i,1);saveHazards();};el.append(b);L.circleMarker(h.pos,{radius:8,color:'#ffb74d',fillOpacity:.8}).bindPopup(el).addTo(hazardLayer);});}
 function saveHazards(){try{localStorage.setItem('field_hazards_v3',JSON.stringify(hazards));}catch{alert('Storage unavailable; changes may not persist.');}drawHazards();}
 drawHazards();
-const ammo=$('caliberSelect');const old=readLocal('field_ammo_v3',0);if(Number.isInteger(old)&&old>=0&&old<ammo.options.length)ammo.selectedIndex=old;ammo.onchange=()=>{try{localStorage.setItem('field_ammo_v3',JSON.stringify(ammo.selectedIndex));}catch{}};
+const ammo=$('caliberSelect');const old=readLocal('field_ammo_v3',0);if(Number.isInteger(old)&&old>=0&&old<ammo.options.length)ammo.selectedIndex=old;ammo.onchange=()=>{try{localStorage.setItem('field_ammo_v3',JSON.stringify(ammo.selectedIndex));}catch{} updateReadouts();};
 function startTool(mode){if(busy)return;toolMode=mode;points=[];toolLayer.clearLayers();status(mode==='hazard'?'Tap hazard location':'Tap first map point');}
 $('btnMeasure').onclick=()=>startTool('measure');$('btnTerrain').onclick=()=>startTool('terrain');$('btnHazard').onclick=()=>startTool('hazard');$('btnClear').onclick=()=>{if(!busy){toolMode='';points=[];toolLayer.clearLayers();status('Map ready');}};
 async function handleToolTap(p){if(busy)return;if(toolMode==='hazard'){const name=prompt('Hazard label (road, structure, water, etc.)');if(name&&name.trim()){hazards.push({pos:[p.lat,p.lng],name:name.trim().slice(0,120)});saveHazards();}toolMode='';status('Map ready');return;}
